@@ -1,125 +1,196 @@
-# Spotify-recorder
+# Spotify Recorder
 
-Spotify-recorder is, as it name suggest a Spotify recorder for Linux.
-Given a song name, or its share link, starts Spotify, plays and records the song at its best quality, then exits. As simple as that !
+Record Spotify playback on Linux as individual MP3 files with ID3 tags. Supports
+native Spotify installations and the Spotify Flatpak, including use from Toolbx.
+Audio is captured in real time from an isolated virtual output, keeping other
+applications and desktop notifications out of the recording.
 
-Works on both Pulseaudio and Pipewire. Please note that a Spotify client is required 
+## Run with rootless Podman
 
-Songs recorded at 320kbps bitrate by default.
+Spotify stays on the host desktop. Start it before running the recorder. The
+container handles recording, encoding and tags; it shares the current user's
+PulseAudio/PipeWire socket and session D-Bus socket. No systemd unit or autostart
+is installed.
 
-FYI, Spotify has a much higher quality than its YouTube equivalent, so I highly recommend it when possible. Check the *Why record from Spotify instead of downloading the song from YouTube ?* section for more information.
+```bash
+./run-container.sh build
+./run-container.sh --help
+./run-container.sh --from-playlist-json songs/PLAYLIST_DIRECTORY/playlist.json --no-record
+./run-container.sh --detach --from-playlist-json songs/PLAYLIST_DIRECTORY/playlist.json
+podman logs -f spotify-recorder
+podman stop spotify-recorder
+```
 
+Without `--detach`, the job runs in the terminal. With `--detach`, Podman runs it
+in the background until completion; the container is removed automatically.
+Logs persist under `.local/container/`; `latest-run.log` points to the latest
+recorder invocation, even after automatic container removal. `latest-verify.log`
+and `latest-capture.log` cover verification and direct capture commands.
+Closing the terminal does not stop a detached job. Keep the desktop session
+logged in and awake. Existing tracks are skipped, so the same saved playlist can
+be used to retry missing entries. Failures produce a nonzero job exit status.
 
-> This tool is (for now) Linux exclusive. As long as the dependencies are met, it should work fine.
+Output persists in the checkout's `songs/` directory. `.env` is mounted read-only,
+`.cache` remains writable for token refresh, and neither is copied into the image.
+`example.env` provides the configuration template. A new authorization can be run
+with `./run-container.sh authorize`; the browser callback binds to loopback only.
 
-> This tool is in beta stage. Please don't mind if you you encounter a problem, and feel free to open an Issue for any suggestion or bug !
+Verify all files, tags, durations, full MP3 decoding and audio presence:
 
-## Features :
-- Record a song given a title name
-- Record a song given a share link
-- Record a playlist given a share link
+```bash
+./run-container.sh verify songs/PLAYLIST_DIRECTORY/playlist.json --report /state/verification.json
+```
 
-Features to be added in future :
-- [x] Finalize recording all tracks within a playlist
-- [x] Migrate to argparse
-- [x] Skip recording if song already has been recorded
-- [x] Add metadata (ID3 tagging)
-- [ ] Add option to start spotify headlessly
-- [ ] Make API only a feature, remove it's default necessity
-- [x] Summary of songs recorded within a playlist
-- [ ] Add bitrate and file extension choice support.
-- [ ] Option for 160/320kbps
-- [ ] Record a song based on user's likes.
-- [ ] Record the current played song.
-- [ ] Record multiple songs, and split them.
-- [x] Add support for pipewire
-- [ ] Filter tracks by user's market availability
-- [x] Add support for albums
-- [ ] Record music without output (dry-run)
+The report persists at `.local/container/verification.json`. Verification returns
+nonzero for missing, invalid or silent tracks. It does not prove sample-accurate
+track boundaries or replace listening checks.
 
-## Dependencies :
-`Python 3+` with `python-dotenv`, `spotipy` and `mutagen` modules.
+The image uses official Fedora packages and runs with the current user's UID,
+a read-only root filesystem and no added capabilities. SELinux separation is
+disabled for this container because it deliberately connects to existing desktop
+sockets; those sockets are not relabeled. Access to session D-Bus means this is a
+trusted desktop helper. Audio-output isolation keeps other applications out of
+the recording; it is not isolation from the user's desktop session.
 
-packages : `mp3splt, ffmpeg, pulseaudio-utils or pipewire-pulse`
+Set `SPOTIFY_RECORDER_IMAGE` or `SPOTIFY_RECORDER_CONTAINER_NAME` to override the
+local image or container name. The default name prevents accidentally launching
+two recording jobs at once. The host startup script uses Podman directly.
 
-core-utils : `grep, tr`
+## Requirements
 
-## Installation : 
-`git clone https://github.com/fm16191/spotify-recorder.git`
+- Python 3.10 or newer.
+- A running desktop audio session with PulseAudio or PipeWire's PulseAudio server.
+- Spotify, installed natively or as `com.spotify.Client` from Flathub.
+- `ffmpeg` and `ffprobe`, with PulseAudio input and the `libmp3lame` encoder.
+- `pactl` (pulseaudio-utils) and `playerctl`.
+- A Spotify Developer app and a Spotify account eligible for development-mode API access.
 
-`cd spotify-recorder`
+No system audio configuration files need to be edited. `mp3splt` is no longer required.
 
-`pip install -r requirements.txt`
+## Installation
 
-- Ubuntu:
-   `sudo apt install mp3splt ffmpeg`
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+cp example.env .env
+chmod 600 .env
+```
 
-- Arch :
-   `sudo pacman -S ffmpeg mp3splt`
+For Fedora Atomic, keep Spotify as a Flatpak and install CLI dependencies inside
+an existing Toolbx container:
 
-## Set up :
+```bash
+toolbox run -c fedora-toolbox-43 sudo dnf install ffmpeg-free pulseaudio-utils playerctl
+toolbox run -c fedora-toolbox-43 python3 -m venv .venv
+toolbox run -c fedora-toolbox-43 .venv/bin/python -m pip install -r requirements.txt
+```
 
+`bash run-toolbox.sh ...` runs the CLI in `fedora-toolbox-43`. Set
+`SPOTIFY_RECORDER_TOOLBOX` to use a different container. Toolbx must share the
+host's audio and session D-Bus sockets; Spotify continues running on the host.
 
-Obtain Your Spotify API Credentials
-1. Visit [Spotify's Developer Dashboard](https://developer.spotify.com/dashboard/applications) and create a new application.
+## Configuration and authorization
 
-2. In the application settings :
+Create an app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard),
+select Web API and register `http://127.0.0.1:8000/callback` as a redirect URI.
+Enter the app's Client ID and Client Secret in your local `.env` file, then run:
 
-- Set the "*App Name*" and "*App Description*" as you wish.
-- In the "*Redirect URIs*" field, enter: `http://127.0.0.1:8000/callback`
-- Under "*Which API/SDKs are you planning to use?*", select **Web API**.
+```bash
+.venv/bin/python authorize.py
+```
 
-3. Accept the Terms of Service and click Save. Then copy your **Client ID** and **Client Secret**.
+From Toolbx:
 
-4. Open the `.env` file and replace `YOUR_CLIENT_ID` and `YOUR_CLIENT_SECRET` with the corresponding values you just copied from the Spotify application.
+```bash
+toolbox run -c fedora-toolbox-43 .venv/bin/python authorize.py
+```
 
-## Usage :
-`python3 api.py <song name author>` to search and record a song given an input
+Open `http://127.0.0.1:8000/` and approve playlist access. The callback server
+binds only to loopback, handles browser connections concurrently, checks OAuth
+state and stops after authorization or 15 minutes. Credentials and the `.cache`
+token file are ignored by Git. Do not publish either file.
 
-`python3 api.py https://open.spotify.com/track/X` to record a song from it's share link
+`SPOTIFY_RECORDER_ENV_FILE` and `SPOTIFY_RECORDER_TOKEN_CACHE` can override their
+locations. Playback control uses local MPRIS, not Spotify's remote playback API.
 
-`python3 api.py https://open.spotify.com/playlist/X` to record all songs from a playlist's share link
+## Usage
 
-Unless given the share link, this will lookup for the query, and if multiple results, ask for one.
+Replace the example identifiers with your own Spotify links or IDs:
 
-Once song identified, Spotify will start, play the song while being recorded, and then quit.
+```bash
+.venv/bin/python api.py --no-record 'https://open.spotify.com/playlist/PLAYLIST_ID'
+.venv/bin/python api.py 'https://open.spotify.com/playlist/PLAYLIST_ID'
+.venv/bin/python api.py 'https://open.spotify.com/intl-de/track/TRACK_ID'
+.venv/bin/python api.py 'spotify:album:ALBUM_ID' --bitrate 192
+.venv/bin/python api.py --search 'song title artist'
+```
 
-## Recommended Spotify setup
+- `--no-record` lists the planned files without starting playback or capture.
+- `--bitrate` selects MP3 encoding at 160, 192, 256 or 320 kbit/s (default 320).
+- `--order first|last|random` controls processing order; the default is playlist order.
+- Existing files are skipped. `--overwrite` replaces them; `--update-metadata`
+  refreshes tags on existing files.
+- Playlist files have numeric prefixes preserving their original playlist positions.
+- Output is stored under `songs/`; temporary/incomplete files are not accepted as successful recordings.
 
-Disable all music fading (improve song trimming)
-![spotify_settings_0.png](spotify_settings_0.png)
+The recorder explicitly opens each requested track. Spotify may show its album
+in the interface: this is not a playlist playback context. The script must select
+each subsequent requested track itself, rather than trust Spotify's automatic
+next track. Do not use Spotify on another device or manually change playback
+while recording. Disable crossfade and Automix first. The isolated output is
+not forwarded to speakers; silent speakers alone do not indicate a stopped job.
 
-Improve audio quality
-![spotify_settings_1.png](spotify_settings_1.png)
+## Validation and current limits
 
+The regression suite covers regional links, old/new playlist responses,
+pagination, album tracks without nested album metadata, ID3 fallback, failed
+cover downloads, lyrics persistence, dry runs and concurrent OAuth connections.
 
-## Recommended pulseaudio setup
-- Edit the `/etc/pulse/pulse.pa` file
-  - Look for the `load-module module-udev-detect` line and comment it.
-  - Add the `load-module module-udev-detect tsched=0` line below
+```bash
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+```
 
-   This would greatly improve the sink latency for recording
+A 24-track saved playlist has been verified after resuming missing entries in
+a rootless Podman container: all expected MP3 files passed source/title-tag and
+duration checks, full decoding and audio-presence checks. The regular playlist
+API lookup and token refresh also work from the container. A separate synthetic
+container test confirms that `podman stop` reaches the capture child and permits
+cleanup before exit.
 
+Spotify may apply pause, seek and repeat-mode changes asynchronously. The
+recorder retries seeking, waits for confirmed single-track repeat and rechecks
+repeat mode while capturing. Capture preroll is measured and the encoded output
+is limited to the requested duration. Unit tests and structural audio checks do
+not establish sample-accurate track boundaries.
 
-- Edit the `/etc/pulse/daemon.conf` file
-  - Add `avoid-resampling = true`
-   - If you still getting audio crackling, you can overwrite the defaults for `default-fragments = 2` and `default-fragment-size-msec = 10`
+Native startup and PulseAudio are supported by the implementation but have not
+received the same live verification as Flatpak on PipeWire. The client requires
+a desktop session; `--headless` reports an explicit unsupported-option error.
 
-## Known issues : 
+Other remaining features:
 
-> Please first refer to the "Recommended Spotify setup" and "Recommended pulseaudio setup" tabs.
+- Playback and metadata without a Spotify Developer app.
+- Recording saved/liked tracks or the currently playing item directly.
+- Additional output formats beyond MP3.
+- Continuous recording with accurate track-boundary splitting.
+- Broader availability/market handling and recovery for unavailable entries.
 
-- Due to Pulseaudio sink latency, after a while, audio might start to overwrite itself, resulting in an awful output.
-   **Solution** : restart Spotify
+Optional lyrics retrieval uses an external service and may be unavailable.
 
-## *Why record from Spotify instead of downloading the song from YouTube ?*
+## Saved playlist fallback
 
-1. Spotify has much better sound quality than YouTube, and the recording hardly affects the quality from what I tested, as long as you follow the "Recommended configuration for Spotify" section.
+```bash
+.venv/bin/python api.py --from-playlist-json /path/to/playlist.json --no-record
+.venv/bin/python api.py --from-playlist-json /path/to/playlist.json
+```
 
-   For your information, YouTube's audio quality is capped at 128kbps, while Spotify's audio quality defaults to 160kbps, up to 320kbps for premium accounts. 
-
-   In addition, YouTube normalizes the audio to further reduce storage, as soon as it is uploaded, an option that can be disabled on Spotify
-
-   (But how much is it a difference ? *Unless you don't care much about audio quality, the difference is pretty noticeable. I'll post some experiments I've done to illustrate the difference sometime.*)
-2. Some music has an intro on YouTube, which would require post processing to remove it, which is not the case on Spotify
-3. Sometimes the music you're looking for is just not available on YouTube :)
+This reads the saved metadata without authenticating to the Spotify Web API.
+Each entry is opened explicitly by its track URI, recorded separately and tagged
+from the saved data. Track repeat is requested and confirmed before capture, preventing Spotify
+from advancing to the next album track. Previous repeat/shuffle settings are restored afterwards. Existing files
+are skipped. Failed entries are reported while the remaining saved entries are
+still attempted; any failures produce a nonzero final exit status. Playback
+itself still requires a working Spotify client and access to the requested songs.
