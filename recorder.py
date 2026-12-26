@@ -169,6 +169,7 @@ def record(uri, destination, duration, bitrate=320):
                 started = time.monotonic()
                 last_stream_check = started
                 last_position = 0.0
+                playing_seen = False
                 print(f"Recording {destination.name} ({duration:.1f} seconds)", flush=True)
                 while time.monotonic() - started < duration + 10:
                     if recorder.poll() is not None:
@@ -205,9 +206,13 @@ def record(uri, destination, duration, bitrate=320):
                         player("pause")
                         break
                     if status != "Playing":
+                        elapsed = time.monotonic() - started
                         raise RuntimeError(
-                            "Spotify playback interrupted; incomplete output discarded"
+                            "Spotify playback interrupted; incomplete output discarded "
+                            f"(status={status!r}, position={position:.3f}s, "
+                            f"elapsed_since_play={elapsed:.3f}s, playing_seen={playing_seen})"
                         )
+                    playing_seen = True
                     time.sleep(0.055)
                 else:
                     raise RuntimeError("Spotify playback timed out")
