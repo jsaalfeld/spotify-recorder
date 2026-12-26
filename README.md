@@ -162,9 +162,11 @@ cleanup before exit.
 
 Spotify may apply pause, seek and repeat-mode changes asynchronously. The
 recorder retries seeking, waits for confirmed single-track repeat and rechecks
-repeat mode while capturing. Capture preroll is measured and the encoded output
-is limited to the requested duration. Unit tests and structural audio checks do
-not establish sample-accurate track boundaries.
+repeat mode while capturing. It allows up to five seconds for playback to start;
+after playback begins, an unexpected pause still discards the incomplete recording.
+Capture preroll accounts for the startup delay and the encoded output is limited
+to the requested duration. Unit tests and structural audio checks do not establish
+sample-accurate track boundaries.
 
 Native startup and PulseAudio are supported by the implementation but have not
 received the same live verification as Flatpak on PipeWire. The client requires

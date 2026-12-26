@@ -161,6 +161,180 @@ class PlaybackModeTests(unittest.TestCase):
                 ensure_track_repeat()
 
 
+class PlaybackStartTests(unittest.TestCase):
+    def setUp(self):
+        self.recorder = SimpleNamespace(poll=lambda: None)
+        self.clock = 0.0
+
+    def sleep(self, seconds):
+        self.clock += seconds
+
+    def test_waits_for_playing_and_excludes_delayed_start_from_preroll(self):
+        from recorder import wait_for_playback_start
+
+        statuses = iter(["Paused", "Paused", "Playing"])
+        positions = iter(["0", "0", "0.12"])
+
+        def player(*args, **kwargs):
+            if args == ("metadata", "xesam:url"):
+                return "spotify:track:synthetic"
+            if args == ("status",):
+                return next(statuses)
+            if args == ("position",):
+                return next(positions)
+            raise AssertionError(args)
+
+        with (
+            patch("recorder.player", side_effect=player),
+            patch("recorder.time.monotonic", side_effect=lambda: self.clock),
+            patch("recorder.time.sleep", side_effect=self.sleep),
+            patch("recorder.capture_duration", return_value=2.0),
+        ):
+            preroll, position = wait_for_playback_start(
+                "spotify:track:synthetic", self.recorder, "capture.wav"
+            )
+        self.assertAlmostEqual(preroll, 1.88)
+        self.assertEqual(position, 0.12)
+        self.assertGreater(self.clock, 0)
+
+    def test_startup_timeout_discards_capture(self):
+        from recorder import wait_for_playback_start
+
+        def player(*args, **kwargs):
+            if args == ("metadata", "xesam:url"):
+                return "spotify:track:synthetic"
+            return "Paused" if args == ("status",) else "0"
+
+        with (
+            patch("recorder.player", side_effect=player),
+            patch("recorder.time.monotonic", side_effect=lambda: self.clock),
+            patch("recorder.time.sleep", side_effect=self.sleep),
+            self.assertRaisesRegex(RuntimeError, "did not start"),
+        ):
+            wait_for_playback_start("spotify:track:synthetic", self.recorder, "capture.wav")
+
+    def test_stopped_or_changed_track_fails_during_startup(self):
+        from recorder import wait_for_playback_start
+
+        for responses in (
+            ["spotify:track:synthetic", "Stopped", "0"],
+            ["spotify:track:other"],
+        ):
+            with (
+                self.subTest(responses=responses),
+                patch("recorder.player", side_effect=responses),
+                self.assertRaises(RuntimeError),
+            ):
+                wait_for_playback_start("spotify:track:synthetic", self.recorder, "capture.wav")
+
+    def test_pause_after_playing_discards_incomplete_output(self):
+        from recorder import record
+
+        statuses = iter(["Paused", "Playing", "Paused"])
+        positions = iter(["0", "0.1", "0.2"])
+
+        def player(*args, **kwargs):
+            if args == ("metadata", "xesam:url"):
+                return "spotify:track:synthetic"
+            if args == ("status",):
+                return next(statuses)
+            if args == ("position",):
+                return next(positions)
+            if args == ("shuffle",):
+                return "Off"
+            if args == ("loop",):
+                return "Track"
+            return ""
+
+        def run(*args, **kwargs):
+            if args == ("playerctl", "-l"):
+                return "spotify"
+            if args[:2] == ("pactl", "load-module"):
+                return "42"
+            return ""
+
+        process = unittest.mock.Mock()
+        process.poll.return_value = None
+
+        def start_recorder(command, **kwargs):
+            Path(command[-1]).write_bytes(b"\0" * 4096)
+            return process
+
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "output.mp3"
+            with (
+                patch("recorder.player", side_effect=player),
+                patch("recorder.run", side_effect=run),
+                patch("recorder.inputs", return_value=[{"index": 1, "sink": 2}]),
+                patch("recorder.seek_to_start"),
+                patch("recorder.ensure_track_repeat"),
+                patch("recorder.capture_duration", return_value=0.5),
+                patch("recorder.sp.Popen", side_effect=start_recorder),
+                patch("recorder.time.sleep"),
+                self.assertRaisesRegex(RuntimeError, "playback interrupted"),
+            ):
+                record("spotify:track:synthetic", output, 10)
+            self.assertFalse(output.exists())
+            process.send_signal.assert_called_once()
+
+    def test_delayed_start_is_removed_from_complete_output(self):
+        from recorder import record
+
+        statuses = iter(["Paused", "Playing", "Playing"])
+        positions = iter(["0", "0.1", "9.9"])
+        encoding = []
+
+        def player(*args, **kwargs):
+            if args == ("metadata", "xesam:url"):
+                return "spotify:track:synthetic"
+            if args == ("status",):
+                return next(statuses)
+            if args == ("position",):
+                return next(positions)
+            if args == ("shuffle",):
+                return "Off"
+            if args == ("loop",):
+                return "Track"
+            return ""
+
+        def run(*args, **kwargs):
+            if args == ("playerctl", "-l"):
+                return "spotify"
+            if args[:2] == ("pactl", "load-module"):
+                return "42"
+            if args[0] == "ffmpeg":
+                encoding.extend(args)
+                Path(args[-1]).write_bytes(b"synthetic")
+            if args[0] == "ffprobe":
+                return "10"
+            return ""
+
+        process = unittest.mock.Mock(returncode=0)
+        process.poll.return_value = None
+
+        def start_recorder(command, **kwargs):
+            Path(command[-1]).write_bytes(b"\0" * 4096)
+            return process
+
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "output.mp3"
+            with (
+                patch("recorder.player", side_effect=player),
+                patch("recorder.run", side_effect=run),
+                patch("recorder.inputs", return_value=[{"index": 1, "sink": 2}]),
+                patch("recorder.seek_to_start"),
+                patch("recorder.ensure_track_repeat"),
+                patch("recorder.capture_duration", side_effect=[0.5, 10.5]),
+                patch("recorder.sp.Popen", side_effect=start_recorder),
+                patch("recorder.time.monotonic", return_value=0),
+                patch("recorder.time.sleep"),
+            ):
+                record("spotify:track:synthetic", output, 10)
+            self.assertEqual(output.read_bytes(), b"synthetic")
+            self.assertAlmostEqual(float(encoding[encoding.index("-ss") + 1]), 0.4)
+            self.assertEqual(encoding[encoding.index("-t") + 1], "10")
+
+
 class ContainerLifecycleTests(unittest.TestCase):
     def test_seek_retries_until_client_confirms_pause_and_position(self):
         from recorder import seek_to_start

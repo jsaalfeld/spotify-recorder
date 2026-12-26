@@ -60,6 +60,44 @@ def seek_to_start():
             raise RuntimeError("Spotify did not seek to the beginning")
 
 
+def capture_duration(wav):
+    return float(
+        run(
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+            wav,
+        )
+    )
+
+
+def wait_for_playback_start(uri, recorder, wav):
+    deadline = time.monotonic() + 5
+    while True:
+        if recorder.poll() is not None:
+            raise RuntimeError("Recorder exited unexpectedly")
+        current = player("metadata", "xesam:url", check=False)
+        if uri.split(":")[-1] not in current:
+            raise RuntimeError("Spotify changed track before playback started")
+        status = player("status")
+        position_query_started = time.monotonic()
+        position = float(player("position"))
+        if status == "Playing":
+            captured = capture_duration(wav)
+            # Do not trim away audio captured while querying position and duration.
+            query_time = time.monotonic() - position_query_started
+            return max(0, captured - position - query_time), position
+        if status != "Paused":
+            raise RuntimeError(f"Spotify playback did not start (status={status!r})")
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Spotify playback did not start within 5 seconds")
+        time.sleep(0.055)
+
+
 def record(uri, destination, duration, bitrate=320):
     if not uri.startswith("spotify:track:") or not 0 < duration < 86400:
         raise ValueError("Expected Spotify track URI and positive duration")
@@ -151,25 +189,11 @@ def record(uri, destination, duration, bitrate=320):
                     if time.monotonic() > deadline:
                         raise RuntimeError("Audio capture did not become ready")
                     time.sleep(0.02)
-                # Preserve short preroll rather than guessing and losing an intro.
-                # Measure the captured preroll instead of retaining a variable-length lead-in.
-                preroll = float(
-                    run(
-                        "ffprobe",
-                        "-v",
-                        "error",
-                        "-show_entries",
-                        "format=duration",
-                        "-of",
-                        "csv=p=0",
-                        wav,
-                    )
-                )
                 player("play")
-                started = time.monotonic()
+                preroll, position = wait_for_playback_start(uri, recorder, wav)
+                started = time.monotonic() - position
                 last_stream_check = started
-                last_position = 0.0
-                playing_seen = False
+                last_position = position
                 print(f"Recording {destination.name} ({duration:.1f} seconds)", flush=True)
                 while time.monotonic() - started < duration + 10:
                     if recorder.poll() is not None:
@@ -210,27 +234,15 @@ def record(uri, destination, duration, bitrate=320):
                         raise RuntimeError(
                             "Spotify playback interrupted; incomplete output discarded "
                             f"(status={status!r}, position={position:.3f}s, "
-                            f"elapsed_since_play={elapsed:.3f}s, playing_seen={playing_seen})"
+                            f"elapsed_since_play={elapsed:.3f}s, playing_seen=True)"
                         )
-                    playing_seen = True
                     time.sleep(0.055)
                 else:
                     raise RuntimeError("Spotify playback timed out")
                 player("pause", check=False)
                 drain_deadline = time.monotonic() + 5
                 while True:
-                    captured = float(
-                        run(
-                            "ffprobe",
-                            "-v",
-                            "error",
-                            "-show_entries",
-                            "format=duration",
-                            "-of",
-                            "csv=p=0",
-                            wav,
-                        )
-                    )
+                    captured = capture_duration(wav)
                     if captured >= preroll + duration:
                         break
                     if time.monotonic() > drain_deadline:
