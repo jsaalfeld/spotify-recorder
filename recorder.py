@@ -208,7 +208,7 @@ def record(uri, destination, duration, bitrate=320):
                         raise RuntimeError(
                             "Spotify playback interrupted; incomplete output discarded"
                         )
-                    time.sleep(0.04)
+                    time.sleep(0.055)
                 else:
                     raise RuntimeError("Spotify playback timed out")
                 player("pause", check=False)
